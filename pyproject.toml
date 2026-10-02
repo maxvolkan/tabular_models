@@ -1,0 +1,39 @@
+[project]
+name = "tabular-models"
+version = "0.1.0"
+description = "Tabular foundation models (TabPFN-3.5) on NASA OSDR data for the AI/ML AWG Digital Twin subgroup"
+readme = "README.md"
+authors = [
+    { name = "Max Volkan", email = "mtvolkan101@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "tabpfn>=9.1",
+    "pandas",
+    "numpy",
+    "scikit-learn",
+    "scipy",
+    "matplotlib",
+    "seaborn",
+    "requests",
+    "openpyxl",
+    "pyarrow",
+    "python-dotenv",
+    "tabpfn-extensions[unsupervised]>=0.6.3",
+]
+
+[dependency-groups]
+dev = [
+    "jupyterlab",
+    "ipykernel",
+    "pytest",
+]
+
+[tool.pytest.ini_options]
+markers = [
+    "network: downloads data from the OSDR API (deselect with '-m \"not network\"')",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.10,<0.13.0"]
+build-backend = "uv_build"
