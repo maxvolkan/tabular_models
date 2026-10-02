@@ -16,6 +16,10 @@ synthetic data comes out too narrow and intervals under-cover. ``early_stopping=
 ``val_frac`` of the *mice* and tracks the validation ELBO on their measured cells. It then refits on
 all mice for the best step count (``best_n_steps_``). Rows sharing an index label (one mouse's
 imputation draws) always land on the same side of that split.
+
+``log_dir`` writes TensorBoard curves: training loss, reconstruction and KL every 10 steps. The
+early-stopping pass (``<log_dir>/early_stopping``) also gets the validation ELBO, and the refit goes
+to ``<log_dir>/final``. View them with ``tensorboard --logdir <parent dir>``.
 """
 
 from __future__ import annotations
@@ -79,6 +83,7 @@ class TabularCVAE:
         eval_every: int = 25,
         random_state: int = 0,
         device: str = "cpu",
+        log_dir: str | None = None,
     ):
         self.latent_dim = latent_dim
         self.hidden = hidden
@@ -95,6 +100,14 @@ class TabularCVAE:
         self.eval_every = eval_every
         self.random_state = random_state
         self.device = device
+        self.log_dir = log_dir
+
+    def _writer(self, run: str):
+        if self.log_dir is None:
+            return None
+        from torch.utils.tensorboard import SummaryWriter
+
+        return SummaryWriter(log_dir=f"{self.log_dir}/{run}")
 
     def _onehot(self, conditions: Sequence) -> torch.Tensor:
         idx = [self.levels_.index(c) for c in conditions]
@@ -133,13 +146,14 @@ class TabularCVAE:
             is_val = torch.as_tensor(np.isin(X.index, val_mice), device=self.device)
             tr = ~is_val
             self.validation_curve_ = self._train(x[tr], m[tr], w[tr], c[tr], self.n_steps,
-                                                 val=(x[is_val], m[is_val], c[is_val]))
+                                                 val=(x[is_val], m[is_val], c[is_val]), run="early_stopping")
             self.best_n_steps_ = min(self.validation_curve_, key=lambda step_loss: step_loss[1])[0]
-        self._train(x, m, w, c, self.best_n_steps_)
+        self._train(x, m, w, c, self.best_n_steps_, run="final")
         return self
 
-    def _train(self, x, m, w, c, n_steps: int, val=None) -> list[tuple[int, float]]:
+    def _train(self, x, m, w, c, n_steps: int, val=None, run: str = "final") -> list[tuple[int, float]]:
         """Fresh network trained for ``n_steps``; returns (step, validation loss) pairs if ``val`` given."""
+        writer = self._writer(run)
         torch.manual_seed(self.random_state)
         rng = np.random.default_rng(self.random_state)
         self.net_ = _CVAENet(x.shape[1], c.shape[1], self.latent_dim, self.hidden, self.dropout).to(self.device)
@@ -160,8 +174,18 @@ class TabularCVAE:
             opt.zero_grad()
             loss.backward()
             opt.step()
+            if writer is not None and step % 10 == 0:
+                writer.add_scalar("train/loss", loss.item(), step)
+                writer.add_scalar("train/reconstruction", recon_loss.item(), step)
+                writer.add_scalar("train/kl", kl.item(), step)
             if val is not None and step % self.eval_every == 0:
                 curve.append((step, self._validation_loss(*val)))
+                if writer is not None:
+                    writer.add_scalar("validation/neg_elbo_measured_cells", curve[-1][1], step)
+        if writer is not None:
+            if val is not None:
+                writer.add_scalar("validation/best_step", min(curve, key=lambda s: s[1])[0], n_steps)
+            writer.close()
         self.net_.eval()
         return curve
 

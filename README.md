@@ -35,7 +35,8 @@ through `tabpfn-extensions`, which makes it a direct comparison point for the GA
 | Which model for the twin? | `02` (flight vs ground) and `03` (phenotype prediction, intervals) benchmark TabPFN-3.5 against baselines and the notebook's KNN-imputation pipeline |
 | Does the twin give calibrated uncertainty? | `03` §2: coverage of TabPFN's 80% predictive intervals |
 | Twin interface (condition → phenotype) | `03` §3: switch an animal's condition and see the predicted change |
-| Is synthetic data needed / which generator? | **Next:** TabPFN generative mode vs GAN vs CVAE. Train on synthetic data, test on real held-out mice |
+| How good is imputation, and is the current KNN step sound? | `04`: TabPFN imputers vs the reference notebook's KNN on hidden assay blocks and RNA-seq. Also documents a column-shift bug in the reference pipeline |
+| Is synthetic data needed / which generator? | `05`: imputation (KNN / group mean / TabPFN / TabPFN multiple imputation) → CVAE, synthetic mice scored on held-out real mice. GAN comparison not started |
 | Future modalities from the reference notebook | Raw images (OSD-568/557) and RR-9 environmental telemetry are not started |
 
 ## First results (2026-10-03, TabPFN-3.5 on an RTX 3090)
@@ -51,6 +52,11 @@ through `tabpfn-extensions`, which makes it a direct comparison point for the GA
 - **Data:**
   - Flight IOP sits *between* the controls: below GC, Viv and CC2, above the timing-matched CC1. A single
     "spaceflight effect" depends on which control you pick.
+- **Reference-pipeline bug (`04` §B1):** cells 45 and 49 of `RR9_Retina_CVAE.ipynb` label the KNN output with
+  columns shifted by 36 positions.
+  - The reported imputation check (ρ ≈ −0.03) measures the shift, not the imputer. Labelled correctly, the same
+    KNN gives ρ = +0.08 and +0.20.
+  - The imputed table written for the GAN (`imp_df_knn.csv`) has the same mislabelled columns.
 
 The takeaways cell at the end of each notebook has the details and caveats.
 
@@ -61,13 +67,16 @@ src/tabular_models/
   osdr.py          cached downloads from the OSDR data + metadata APIs (any study)
   rr9_retina.py    RR-9 retina table: 5 studies, 9 assays, 100 mice (port of the reference notebook's data prep)
   modeling.py      TabPFN-3.5 factories, baselines, small-n CV, permutation tests, predictive quantiles
-  imputation.py    TabPFN imputers (column-wise; official tabpfn-extensions), baselines, block-masking benchmark
+  imputation.py    TabPFN imputers (column-wise, multiple imputation, official tabpfn-extensions), baselines, benchmark
+  cvae.py          mask-aware conditional VAE with early stopping and TensorBoard logging
+  synthetic.py     scoring synthetic data against held-out real mice (CRPS, coverage), masking unmeasured cells
   plotting.py      shared figure style / model-comparison plot
 notebooks/
   01_rr9_retina_data.ipynb            build the table, assay availability, confounds, data-quality flags
   02_tabpfn_classify_flight.ipynb     flight vs ground classification: TabPFN-3.5 vs baselines
   03_tabpfn_predict_phenotypes.ipynb  phenotype regression, interval calibration, what-if (digital-twin view)
   04_tabpfn_imputation.ipynb          TabPFN imputation vs the reference pipeline's KNN (hidden assay blocks, RNA-seq)
+  05_impute_then_cvae.ipynb           impute (KNN / group mean / TabPFN / TabPFN multiple imputation) -> CVAE -> score synthetic mice
   reference/RR9_Retina_CVAE.ipynb     the AWG reference notebook (unchanged)
 tests/                                 pytest; `-m "not network"` skips OSDR downloads
 data/                                  (gitignored) raw/ OSDR cache, processed/
@@ -109,13 +118,40 @@ counts, no data values. Set `TABPFN_DISABLE_TELEMETRY=1` in `.env` to opt out.
 
 ## Google Colab
 
-Each notebook's first cell detects Colab and does three things:
+The repo is **private**, so Colab needs two secrets. Click the key icon in Colab's left sidebar, add each one, and
+switch on "Notebook access":
 
-- installs this package from `REPO_URL`. Set it once the repo is on GitHub; a private repo needs a token in the URL.
-- reads `TABPFN_TOKEN` from Colab **Secrets**. Click the key icon, add the secret and enable notebook access.
-- sets `TABPFN_NO_BROWSER=1`.
+| Secret | Value |
+|---|---|
+| `TABPFN_TOKEN` | Prior Labs API key. The account must have accepted the TabPFN-3.5 license. |
+| `GITHUB_TOKEN` | A GitHub *fine-grained* token: Settings → Developer settings → Fine-grained tokens. Grant **only** this repo, permission **Contents: Read-only**. |
 
-Use a GPU runtime. TabPFN runs on CPU only for small tables, so lower `N_REPEATS` and `N_PERMUTATIONS` in notebook 02 if you have to.
+Then:
+
+1. **Open a notebook.** Go to File → Open notebook → GitHub, tick "Include private repos", and choose `maxvolkan/tabular_models`.
+   Or use a link: `https://colab.research.google.com/github/maxvolkan/tabular_models/blob/main/notebooks/05_impute_then_cvae.ipynb`
+2. **Pick the GPU.** Go to Runtime → Change runtime type and choose **L4**. The tables are tiny, so each TabPFN fit is dominated by
+   fixed overhead. An A100 or H100 spends compute units faster without finishing noticeably sooner. A T4 works but is slower.
+3. **Run all cells.** The first cell installs this package from the private repo and loads the secrets. Each fresh session
+   re-downloads the TabPFN weights (~1.2 GB) and the OSDR files (~30 MB).
+
+Results live in the Colab session. Use File → Download .ipynb, or File → Save a copy in GitHub, to keep them.
+
+## Watching training (TensorBoard)
+
+`TabularCVAE(log_dir=...)` writes TensorBoard curves:
+- training loss, reconstruction and KL
+- the validation ELBO used for early stopping (in the `early_stopping` run)
+- the final refit (in the `final` run)
+
+Notebook 05 logs every fold and imputer under `runs/`.
+
+- **Inside the notebook** (JupyterLab or Colab): run the TensorBoard cell before the training cell. The panel keeps
+  updating while training runs.
+- **Locally, in a terminal:** `uv run tensorboard --logdir runs`, then open <http://localhost:6006>.
+
+The slow step in notebook 05 is TabPFN imputation, which is not gradient training. Its progress shows in the cell output
+(one line per fold and imputer), not in TensorBoard.
 
 ## Data notes (read before interpreting results)
 
