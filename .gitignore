@@ -18,5 +18,8 @@ data/
 # Jupyter
 .ipynb_checkpoints/
 
+# nvim-colab output cache
+.colab/
+
 # TensorBoard logs
 runs/

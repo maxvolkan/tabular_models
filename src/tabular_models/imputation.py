@@ -79,6 +79,7 @@ def tabpfn_multiple_impute(
     n_draws: int = 10,
     fast: bool = False,
     random_state: int = 0,
+    central: float | None = 0.95,
 ) -> list[pd.DataFrame]:
     """``n_draws`` completed copies of ``X``, each a random draw from TabPFN's predictive distribution.
 
@@ -87,11 +88,17 @@ def tabpfn_multiple_impute(
     TabPFN-3.5's predictive distribution, conditioned on the other columns as filled so far
     in this draw. Related columns (e.g. TUNEL count and density) therefore stay mutually
     consistent within a mouse, and the spread across draws carries the imputation uncertainty.
+
+    ``central`` keeps each draw inside the central part of its predictive distribution (0.95 =
+    between the 2.5th and 97.5th percentiles, sampled by interpolating predicted quantiles).
+    TabPFN's distribution has unbounded tails: on RR-9, draws from all of it (``central=None``)
+    included negative cell densities and values ~9x the largest measurement.
     Cost: one TabPFN fit per (column with gaps) x draw.
     """
     import torch
 
     rng = np.random.default_rng(random_state)
+    levels = None if central is None else np.linspace((1 - central) / 2, (1 + central) / 2, 41)
     gap_columns = X.columns[X.isna().any()]
     draws = []
     for d in range(n_draws):
@@ -101,8 +108,14 @@ def tabpfn_multiple_impute(
             missing = X[col].isna()
             predictors = current.drop(columns=col)
             reg = tabpfn_regressor(fast=fast).fit(predictors[~missing], X.loc[~missing, col])
-            full = reg.predict(predictors[missing], output_type="full")
-            current.loc[missing, col] = full["criterion"].sample(full["logits"], t=1.0).cpu().numpy()
+            if levels is None:
+                full = reg.predict(predictors[missing], output_type="full")
+                values = full["criterion"].sample(full["logits"], t=1.0).cpu().numpy()
+            else:
+                q = np.column_stack(reg.predict(predictors[missing], output_type="quantiles", quantiles=list(levels)))
+                u = rng.uniform(levels[0], levels[-1], len(q))
+                values = np.array([np.interp(ui, levels, qi) for ui, qi in zip(u, q)])
+            current.loc[missing, col] = values
         draws.append(current)
     return draws
 
@@ -198,6 +211,60 @@ def block_masking_benchmark(
                     )
                 )
     return pd.concat(records, ignore_index=True)
+
+
+def imputation_diagnostics(
+    X: pd.DataFrame, completed: pd.DataFrame | Sequence[pd.DataFrame], groups: pd.Series
+) -> pd.DataFrame:
+    """Do the imputed values look like the measured ones? One row per column with gaps.
+
+    This is the check to run after any imputation: compare imputed values with observed ones.
+    RR-9 is missing by design (whole groups lack whole assays), so a column's imputed values
+    need not match its observed values overall. Every check except ``extrapolated`` therefore
+    uses only cells in groups that have measurements; cells in groups with none are counted as
+    extrapolated.
+
+    ``completed`` is one filled copy of ``X``, or several (multiple-imputation draws, pooled).
+
+    * ``extrapolated``: share of imputed cells in a group with no measurement of the column.
+    * ``shift``: mean of (imputed value - observed mean of its group), in observed SDs. 0 = no bias.
+    * ``spread``: SD of imputed values / SD of observed values, both around their group means.
+      1 = as variable as measured mice; 0 = every gap in a group got the same number.
+    * ``outside_range``: share of imputed values outside the observed min-max.
+    * ``outside_expected``: the share a new measured mouse would have, 2 / (n_observed + 1).
+      Realistic draws land outside a small sample's range this often too.
+    * ``furthest``: how far the most extreme imputed value lies beyond the observed range, in SDs.
+    """
+    draws = [completed] if isinstance(completed, pd.DataFrame) else list(completed)
+    groups = groups.loc[X.index].astype(str)
+    rows = []
+    for col in X.columns[X.isna().any()]:
+        observed = X[col].dropna()
+        if len(observed) < 2:
+            continue
+        obs_groups = groups[observed.index]
+        group_mean = observed.groupby(obs_groups).mean()
+        missing = X.index[X[col].isna()]
+        imputed = pd.concat([d.loc[missing, col] for d in draws])
+        imp_groups = groups.loc[imputed.index]
+        measured = imp_groups.isin(group_mean.index).to_numpy()
+        inside, inside_groups = imputed[measured], imp_groups[measured].to_numpy()
+        sd = observed.std()
+        obs_resid = observed - obs_groups.map(group_mean)
+        imp_resid = inside - inside.groupby(inside_groups).transform("mean")
+        rows.append({
+            "column": col,
+            "n_imputed": len(missing),
+            "extrapolated": 1 - measured.mean(),
+            "shift": (inside - pd.Series(inside_groups, index=inside.index).map(group_mean)).mean() / sd
+            if len(inside) else np.nan,
+            "spread": imp_resid.std() / obs_resid.std() if len(inside) > 1 else np.nan,
+            "outside_range": ((inside < observed.min()) | (inside > observed.max())).mean() if len(inside) else np.nan,
+            "outside_expected": 2 / (len(observed) + 1),
+            "furthest": max(inside.max() - observed.max(), observed.min() - inside.min(), 0) / sd
+            if len(inside) else np.nan,
+        })
+    return pd.DataFrame(rows).set_index("column")
 
 
 def nrmse_by_fold(cells: pd.DataFrame, X: pd.DataFrame) -> pd.DataFrame:

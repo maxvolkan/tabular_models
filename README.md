@@ -30,6 +30,11 @@ TabPFN is relevant to both. It is pretrained to do in-context learning on small 
 the twin itself without any synthetic augmentation (question 1). It can also act as a generator and imputer
 through `tabpfn-extensions`, which makes it a direct comparison point for the GAN and CVAE (question 2).
 
+**Start with `notebooks/00_rr9_tabpfn_overview`.** It runs the whole study in one place, written to be presented:
+the data, flight vs ground classification, phenotype prediction with intervals, imputation (including distribution
+checks of the imputed values) and impute → CVAE synthetic data, with takeaways after each part and a summary for the
+subgroup. Notebooks 01-05 are the detailed versions of each part.
+
 | Subgroup question | Where it is addressed |
 |---|---|
 | Which model for the twin? | `02` (flight vs ground) and `03` (phenotype prediction, intervals) benchmark TabPFN-3.5 against baselines and the notebook's KNN-imputation pipeline |
@@ -71,7 +76,9 @@ src/tabular_models/
   cvae.py          mask-aware conditional VAE with early stopping and TensorBoard logging
   synthetic.py     scoring synthetic data against held-out real mice (CRPS, coverage), masking unmeasured cells
   plotting.py      shared figure style / model-comparison plot
+  report.py        result caching (data/results/) and the larger figures for notebook 00
 notebooks/
+  00_rr9_tabpfn_overview.py           the whole study in one presentable notebook (start here)
   01_rr9_retina_data.ipynb            build the table, assay availability, confounds, data-quality flags
   02_tabpfn_classify_flight.ipynb     flight vs ground classification: TabPFN-3.5 vs baselines
   03_tabpfn_predict_phenotypes.ipynb  phenotype regression, interval calibration, what-if (digital-twin view)
@@ -136,6 +143,18 @@ Then:
    re-downloads the TabPFN weights (~1.2 GB) and the OSDR files (~30 MB).
 
 Results live in the Colab session. Use File → Download .ipynb, or File → Save a copy in GitHub, to keep them.
+
+## Running the overview notebook (00)
+
+`notebooks/00_rr9_tabpfn_overview.py` is a jupytext "percent" file. Open it in VS Code, nvim-colab or JupyterLab
+(with jupytext), or convert it: `uvx jupytext --to ipynb notebooks/00_rr9_tabpfn_overview.py`.
+
+- `MODE = "quick"` runs everything end to end in ~25 min on a laptop (M3: TabPFN-3.5-Fast, fewer CV repeats and
+  imputation draws, no permutation tests). Use it to check the notebook runs.
+- `MODE = "full"` is the presentation run, on a CUDA GPU (RTX 3090 or Colab L4, roughly an hour). The numbers quoted in the
+  notebook's text come from full runs.
+- Every expensive step is cached in `data/results/`, keyed by its settings, so re-running redraws the figures in
+  seconds. `RECOMPUTE = True` (or deleting the folder) forces a refit.
 
 ## Watching training (TensorBoard)
 

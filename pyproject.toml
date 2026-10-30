@@ -30,6 +30,11 @@ dev = [
     "pytest",
 ]
 
+[tool.uv]
+# Same as UV_PYTHON_PREFERENCE in ~/dotfiles/bash/shared.sh: never build .venv from a system
+# Python (on the Mac that can be Intel Homebrew under Rosetta, which has no torch wheels)
+python-preference = "only-managed"
+
 [tool.pytest.ini_options]
 markers = [
     "network: downloads data from the OSDR API (deselect with '-m \"not network\"')",

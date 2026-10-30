@@ -4,6 +4,7 @@ import pytest
 
 from tabular_models.imputation import (
     group_mean_impute,
+    imputation_diagnostics,
     iterative_impute,
     knn_impute,
     mean_impute,
@@ -44,6 +45,39 @@ def test_group_mean_falls_back_to_overall_mean():
     X = pd.DataFrame({"a": [1.0, 3.0, np.nan]}, index=["x", "y", "z"])
     out = group_mean_impute(X, pd.Series(["F", "F", "Viv"], index=X.index))
     assert out.loc["z", "a"] == pytest.approx(2.0)
+
+
+def test_diagnostics_group_mean_fill_has_no_spread_or_shift(table):
+    _, X_missing, groups = table
+    diag = imputation_diagnostics(X_missing, group_mean_impute(X_missing, groups), groups)
+    assert set(diag.index) == {"a", "c"}
+    assert diag.loc["a", "spread"] == pytest.approx(0)
+    assert diag.loc["a", "shift"] == pytest.approx(0)
+    assert diag.loc["a", "extrapolated"] == 0
+
+
+def test_diagnostics_flags_extrapolation_and_range():
+    X = pd.DataFrame({"a": [1.0, 2.0, 3.0, np.nan, np.nan]}, index=list("vwxyz"))
+    groups = pd.Series(["F", "F", "F", "F", "CC1"], index=X.index)  # no CC1 mouse measured
+    filled = X.fillna({"a": 10.0})
+    diag = imputation_diagnostics(X, filled, groups).loc["a"]
+    assert diag["n_imputed"] == 2
+    assert diag["extrapolated"] == pytest.approx(0.5)
+    assert diag["outside_range"] == pytest.approx(1.0)
+    assert diag["shift"] == pytest.approx((10 - 2) / X["a"].std())
+    assert diag["outside_expected"] == pytest.approx(2 / 4)
+    assert diag["furthest"] == pytest.approx((10 - 3) / X["a"].std())
+
+
+def test_diagnostics_pools_draws():
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame({"a": rng.normal(0, 1, 400)})
+    X.loc[200:, "a"] = np.nan
+    groups = pd.Series("F", index=X.index)
+    draws = [X.fillna({"a": pd.Series(rng.normal(0, 1, 400))}) for _ in range(5)]
+    diag = imputation_diagnostics(X, draws, groups).loc["a"]
+    assert diag["spread"] == pytest.approx(1, abs=0.1)  # draws from the same distribution
+    assert abs(diag["shift"]) < 0.1
 
 
 def _has_tabpfn_token() -> bool:

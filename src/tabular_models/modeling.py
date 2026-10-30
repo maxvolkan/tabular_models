@@ -193,14 +193,15 @@ def oof_quantiles(
 ) -> pd.DataFrame:
     """Out-of-fold TabPFN predictive quantiles for every sample (first CV repeat).
 
-    Returns a frame indexed like ``X`` with the observed ``y`` and one column per quantile,
+    Returns a frame indexed like ``X`` with the observed ``y``, the predictive ``mean`` (TabPFN's
+    default point prediction, so R^2 can come from the same fits) and one column per quantile,
     for checking interval coverage (e.g. how often y falls inside [q0.1, q0.9]).
     """
     cv = cv or default_cv(y)
-    out = pd.DataFrame(index=X.index, columns=[f"q{q:g}" for q in quantiles], dtype=float)
+    out = pd.DataFrame(index=X.index, columns=["mean", *[f"q{q:g}" for q in quantiles]], dtype=float)
     for train, test in _partitions(cv, X, y)[0]:
         fitted = clone(model).fit(X.iloc[train], y.iloc[train])
-        preds = fitted.predict(X.iloc[test], output_type="quantiles", quantiles=list(quantiles))
-        out.iloc[test] = np.column_stack(preds)
+        preds = fitted.predict(X.iloc[test], output_type="main", quantiles=list(quantiles))
+        out.iloc[test] = np.column_stack([preds["mean"], *preds["quantiles"]])
     out.insert(0, "y", y)
     return out
