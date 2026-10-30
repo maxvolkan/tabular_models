@@ -134,6 +134,7 @@ data = load_rr9_retina()  # downloads once into data/raw/, then reads from the c
 groups = data.df["group"]
 pheno = {assay: cols for assay, cols in data.phenotypes.items() if assay != "zo1"}  # ZO-1: see Part 1
 pheno_cols = [c for cols in pheno.values() for c in cols]
+IOP_COLS = data.assays["tonometry"]
 TARGETS = {  # one representative readout per histology / imaging assay
     "TUNEL+ cell density": "Density_tunel",
     "4-HNE+ cell density": "dentotal_hne",
@@ -327,7 +328,6 @@ else:
 
 # %%
 GROUP_COLS = [f"group_{g}" for g in GROUPS]
-IOP_COLS = data.assays["tonometry"]
 
 
 def twin_features(df):
@@ -673,8 +673,8 @@ lomo.groupby("method", sort=False)["rho"].describe()[["mean", "std", "min", "max
 # - **No invented cells**: synthetic values for group × feature pairs that were never measured (e.g. TUNEL in CC1) are blanked.
 #
 # **Scoring, on held-out real mice only** (cross-validation over mice, stratified by group)
-# 1. **Distribution fit**: how well do a group's synthetic mice predict a *new* real mouse? CRPS in SD units (lower is better) and 80% interval coverage. The bar to clear is **resampling the real training mice**: a generator that can't beat it adds nothing.
-# 2. **Train on synthetic, test on real**: TabPFN learns phenotype ~ group + IOP from each training set and predicts the held-out mice. This is the twin use case.
+# 1. **Distribution fit**: how well do a group's synthetic mice predict a *new* real mouse? CRPS in SD units (lower is better) and 80% interval coverage. The bar to clear is **resampling the real training mice**: a generator that can't beat it adds nothing. CRPS uses the fair estimator, because a group's real pool (4-16 mice) is far smaller than its synthetic one (200), and the plain estimator would penalise the small pool for its size alone.
+# 2. **Train on synthetic, test on real**: TabPFN learns phenotype ~ group + IOP from each training set and predicts the held-out mice. This is the twin use case. The first row predicts each held-out mouse with its group's mean in the real training mice, no model: Part 3 found nothing beats it.
 
 # %%
 mice_table = data.df[pheno_cols]
@@ -683,6 +683,7 @@ onehot = pd.get_dummies(mice_groups, prefix="group", dtype=float)
 col_assay = {c: a for a, cols in data.assays.items() for c in cols}
 MI_ARM = f"{TABPFN} multiple imputation (M={N_DRAWS})"
 GENERATOR_COLORS = {"KNN fill (reference notebook)": plotting.BASELINE, MI_ARM: plotting.SECONDARY}
+GROUP_MEAN_ROW = "group mean of real training mice (no model)"
 
 
 def with_group(X):
@@ -726,6 +727,10 @@ def run_cvae():
                       f"real + synthetic ({MI_ARM})": pd.concat([real_tr, synthetic[MI_ARM]])}
         for target, col in TARGETS.items():
             test = real_te[real_te[col].notna()]
+            group_means = real_tr.groupby("group")[col].mean()
+            tstr_rows.append(pd.DataFrame({"fold": fold, "target": target, "train_set": GROUP_MEAN_ROW,
+                                           "y": test[col].to_numpy(),
+                                           "pred": test["group"].map(group_means).fillna(real_tr[col].mean()).to_numpy()}))
             for name, train in train_sets.items():
                 train = train[train[col].notna()]
                 if test.empty or train.empty:
@@ -740,7 +745,7 @@ def run_cvae():
 
 
 cvae_run = cache("part5_cvae", run_cvae, fast=FAST, n_folds=N_FOLDS, n_draws=N_DRAWS, central=MI_CENTRAL,
-                 n_synthetic=N_SYNTHETIC_PER_GROUP)
+                 n_synthetic=N_SYNTHETIC_PER_GROUP, scoring="fair-crps")
 scores = cvae_run["scores"].assign(assay=lambda s: s["column"].map(col_assay))
 # score every source on the same values: resampled real mice can't score a feature that a fold's
 # training split never measured in that group, so those values are dropped for everyone
@@ -791,7 +796,8 @@ print(f"\nBest generator: {best}. "
       + ("It beats resampling the real mice." if generators.loc[best, "CRPS"] < bar
          else "No generator beats resampling the real mice: the synthetic mice add no information here."))
 real_r2, mixed_r2 = tstr_r2.loc["real training mice", "mean"], tstr_r2.loc[f"real + synthetic ({MI_ARM})", "mean"]
-print(f"Twin trained on real mice: mean R² {real_r2:.2f}; on real + synthetic: {mixed_r2:.2f}")
+print(f"Twin trained on real mice: mean R² {real_r2:.2f}; on real + synthetic: {mixed_r2:.2f}; "
+      f"group mean, no model: {tstr_r2.loc[GROUP_MEAN_ROW, 'mean']:.2f}")
 
 # %% [markdown]
 # ### How to read Part 5

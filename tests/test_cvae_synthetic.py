@@ -17,6 +17,16 @@ def test_crps_matches_normal_closed_form():
     assert crps_from_samples(samples, np.array([0.0]))[0] == pytest.approx((np.sqrt(2) - 1) / np.sqrt(np.pi), abs=0.01)
 
 
+def test_crps_does_not_favour_bigger_pools():
+    # 5 resampled real mice vs 200 synthetic ones, both drawn from the true distribution, must score alike
+    rng = np.random.default_rng(0)
+
+    def mean_crps(n):
+        return np.mean([crps_from_samples(rng.normal(size=n), rng.normal(size=1))[0] for _ in range(20000)])
+
+    assert mean_crps(5) == pytest.approx(mean_crps(200), abs=0.02)
+
+
 @pytest.fixture
 def two_group_table():
     rng = np.random.default_rng(0)

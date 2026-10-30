@@ -22,11 +22,14 @@ def crps_from_samples(samples: np.ndarray, y: np.ndarray) -> np.ndarray:
     """Empirical CRPS of each value in ``y`` under the distribution given by ``samples``.
 
     CRPS = E|S - y| - 0.5 E|S - S'|, with the second term from the sorted-sample identity.
+    E|S - S'| uses the unbiased ("fair") estimator over distinct pairs: the plain 1/n² version
+    inflates the CRPS of small pools (5 resampled real mice score ~20% worse than 200 synthetic
+    ones drawn from the same distribution), which would favour generators for their pool size alone.
     """
     s = np.sort(np.asarray(samples, dtype=float))
     y = np.atleast_1d(np.asarray(y, dtype=float))
     n = len(s)
-    spread = 2.0 / n**2 * np.sum((2 * np.arange(1, n + 1) - n - 1) * s)  # E|S - S'|
+    spread = 2.0 / (n * max(n - 1, 1)) * np.sum((2 * np.arange(1, n + 1) - n - 1) * s)  # E|S - S'|
     return np.abs(s[None, :] - y[:, None]).mean(axis=1) - 0.5 * spread
 
 
